@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background-color: #f8fafc;
+  color: #0f172a;
+  font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   EXECUTIVE INSTITUTIONAL FINTECH DESIGN SYSTEM (Stripe / Mercury Bank Style)
+   ───────────────────────────────────────────────────────────────────────────── */
+
+/* Primary Card Surface: Crisp Solid White, Precise Slate Border, Layered Elevation Shadow */
+.fintech-card,
+.glass-3d-card,
+.glass-panel {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 1.25rem;
+  box-shadow: 
+    0 1px 3px 0 rgba(15, 23, 42, 0.04), 
+    0 10px 25px -5px rgba(15, 23, 42, 0.04),
+    0 0 0 1px rgba(15, 23, 42, 0.01);
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fintech-card:hover,
+.glass-3d-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 
+    0 4px 6px -1px rgba(15, 23, 42, 0.05), 
+    0 20px 35px -8px rgba(15, 23, 42, 0.07);
+  transform: translateY(-2px);
+}
+
+/* Crisp Top Navigation Header */
+.glass-3d-header {
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid #e2e8f0;
+  box-shadow: 0 1px 3px 0 rgba(15, 23, 42, 0.03);
+}
+
+/* Modals: Elevated Clean White with Strong Backdrop Shadow */
+.glass-3d-modal,
+.glass-modal {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 1.5rem;
+  box-shadow: 0 25px 60px -15px rgba(15, 23, 42, 0.2);
+}
+
+/* Sub-panels & Insets */
+.glass-inset {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 1rem;
+}
+
+/* Clean Professional Pills */
+.glass-3d-pill {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
+}
+
+/* Primary Brand Accent Shadows */
+.shadow-indigo-subtle {
+  box-shadow: 0 4px 16px -2px rgba(79, 70, 229, 0.12);
+}
+
+.shadow-emerald-subtle {
+  box-shadow: 0 4px 16px -2px rgba(16, 185, 129, 0.14);
+}
+
+/* Clean Precise Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Mobile-friendly Horizontal Touch Scroll (No ugly scrollbar thumb) */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
