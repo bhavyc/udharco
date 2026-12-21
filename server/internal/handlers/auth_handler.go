@@ -254,7 +254,7 @@ func (h *AuthHandler) CompleteSellerSignup(c *gin.Context) {
 
 	cleanGST := strings.ToUpper(strings.TrimSpace(body.GSTIN))
 	cleanPAN := strings.ToUpper(strings.TrimSpace(body.PAN))
-	const limit = 5000000.0 // Server-assigned default ₹50L facility
+	limit := config.DefaultSellerLimit // Single source of truth (₹5L MVP safe default; Admin approval required for higher limits)
 
 	// Upsert Seller Entity
 	var seller models.Seller

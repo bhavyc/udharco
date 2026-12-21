@@ -186,7 +186,7 @@ func (h *KycHandler) EnachMandate(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success":             true,
 		"mandateId":           mandateID,
-		"maxAmount":           5000000, // ₹50 Lakh cap
+		"maxAmount":           config.DefaultSellerLimit, // Matches default seller facility limit
 		"status":              "ACTIVE",
 		"accountNumberMasked": masked,
 		"authMode":            "NET_BANKING_OR_DEBIT_CARD",
@@ -207,21 +207,21 @@ func (h *KycHandler) CreditScore(c *gin.Context) {
 	score := 780 + rand.Intn(40)
 	annualSales := 48000000.0 // ₹4.8 Cr
 	monthlyCashflow := 4000000.0 // ₹40 Lakh
-	sanctionedLimit := 5000000.0 // ₹50 Lakh
+	sanctionedLimit := config.DefaultSellerLimit // Single source of truth
 
 	c.JSON(http.StatusOK, gin.H{
-		"success":                          true,
-		"creditScore":                      score,
-		"maxScore":                         900,
-		"ratingTier":                       "A+ / Prime",
-		"defaultProbabilityPct":            1.4,
-		"annualVerifiedSales":              annualSales,
-		"annualVerifiedSalesFormatted":     "₹4.80 Cr",
+		"success":                           true,
+		"creditScore":                       score,
+		"maxScore":                          900,
+		"ratingTier":                        "A+ / Prime",
+		"defaultProbabilityPct":             1.4,
+		"annualVerifiedSales":               annualSales,
+		"annualVerifiedSalesFormatted":      "₹4.80 Cr",
 		"monthlyOperatingCashflow":          monthlyCashflow,
 		"monthlyOperatingCashflowFormatted": "₹40.00 L",
-		"sanctionedLimit":                  sanctionedLimit,
-		"sanctionedLimitFormatted":         "₹50.00 L",
-		"upfrontAdvancePct":                84.0,
+		"sanctionedLimit":                   sanctionedLimit,
+		"sanctionedLimitFormatted":          fmt.Sprintf("₹%.2f L", sanctionedLimit/100000),
+		"upfrontAdvancePct":                 84.0,
 		"message":                          "Instant AA credit health appraisal completed.",
 	})
 }

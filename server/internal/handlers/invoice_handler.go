@@ -16,6 +16,7 @@ import (
 	"github.com/bhavyc/udharco/server/internal/services"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type InvoiceHandler struct {
@@ -639,66 +640,96 @@ func (h *InvoiceHandler) NoticeConfirmInvoice(c *gin.Context) {
 		return
 	}
 
-	// 2. Handle Commercial Delivery Confirmation
-	if invoice.AnchorConfirmedAt != nil {
+	// 2. Handle Commercial Delivery Confirmation atomically under row-level lock
+	tx := h.DB.Begin()
+	if tx.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to start confirmation transaction."})
+		return
+	}
+
+	var locked models.Invoice
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("Anchor").Where("id = ?", id).First(&locked).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Invoice not found."})
+		return
+	}
+
+	if locked.AnchorConfirmedAt != nil {
+		tx.Rollback()
 		c.JSON(http.StatusOK, gin.H{
 			"success":          true,
 			"message":          "Invoice delivery and Notice of Assignment have already been acknowledged.",
 			"alreadyConfirmed": true,
-			"confirmedAt":      invoice.AnchorConfirmedAt,
-			"anchorStatus":     invoice.Anchor.Status,
+			"confirmedAt":      locked.AnchorConfirmedAt,
+			"anchorStatus":     locked.Anchor.Status,
 		})
 		return
 	}
 
 	// CASE A: Corporate Anchor is ACTIVE with an approved limit
-	if invoice.Anchor.Status == "ACTIVE" && invoice.Anchor.MaxExposureLimit > 0 {
-		tx := h.DB.Begin()
+	if locked.Anchor.Status == "ACTIVE" && locked.Anchor.MaxExposureLimit > 0 {
 		res := tx.Exec(`
 			UPDATE anchors
 			SET current_exposure = current_exposure + ?
 			WHERE id = ?
 			  AND status = 'ACTIVE'
 			  AND (current_exposure + ?) <= max_exposure_limit
-		`, invoice.TotalAmount, invoice.AnchorID, invoice.TotalAmount)
+		`, locked.TotalAmount, locked.AnchorID, locked.TotalAmount)
 
+		if res.Error != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to reserve anchor exposure."})
+			return
+		}
 		if res.RowsAffected == 0 {
 			tx.Rollback()
 			var fresh models.Anchor
-			h.DB.Where("id = ?", invoice.AnchorID).First(&fresh)
+			h.DB.Where("id = ?", locked.AnchorID).First(&fresh)
 			avail := math.Max(0, fresh.MaxExposureLimit-fresh.CurrentExposure)
 			c.JSON(http.StatusBadRequest, gin.H{
 				"success": false,
-				"error":   fmt.Sprintf("ANCHOR_EXPOSURE_EXCEEDED: Available facility headroom is ₹%.2f, but invoice requires ₹%.2f.", avail, invoice.TotalAmount),
+				"error":   fmt.Sprintf("ANCHOR_EXPOSURE_EXCEEDED: Available facility headroom is ₹%.2f, but invoice requires ₹%.2f.", avail, locked.TotalAmount),
 			})
 			return
 		}
 
-		tx.Model(&invoice).Updates(map[string]interface{}{
+		if err := tx.Model(&locked).Updates(map[string]interface{}{
 			"status":              "LISTED",
 			"anchor_confirmed_at": now,
-		})
+		}).Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to update invoice status."})
+			return
+		}
 
 		meta, _ := json.Marshal(map[string]interface{}{
-			"invoiceNumber":    invoice.InvoiceNumber,
-			"corporate":        invoice.Anchor.CorporateName,
-			"exposureReserved": invoice.TotalAmount,
+			"invoiceNumber":    locked.InvoiceNumber,
+			"corporate":        locked.Anchor.CorporateName,
+			"exposureReserved": locked.TotalAmount,
 		})
 		metaStr := string(meta)
-		actor := invoice.Anchor.CorporateName
-		if invoice.Anchor.ContactEmail != nil {
-			actor = *invoice.Anchor.ContactEmail
+		actor := locked.Anchor.CorporateName
+		if locked.Anchor.ContactEmail != nil {
+			actor = *locked.Anchor.ContactEmail
 		}
-		tx.Create(&models.AuditLog{
+		if err := tx.Create(&models.AuditLog{
 			EntityType: "INVOICE",
-			EntityID:   invoice.ID,
+			EntityID:   locked.ID,
 			Action:     "ANCHOR_CONFIRMED_AND_LISTED",
 			ActorRole:  "ANCHOR",
 			ActorID:    &actor,
 			Metadata:   &metaStr,
-		})
+		}).Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to write audit log."})
+			return
+		}
 
-		tx.Commit()
+		if err := tx.Commit().Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to commit confirmation."})
+			return
+		}
 
 		c.JSON(http.StatusOK, gin.H{
 			"success":       true,
@@ -711,29 +742,43 @@ func (h *InvoiceHandler) NoticeConfirmInvoice(c *gin.Context) {
 
 	// CASE B: Corporate Anchor is PENDING (Vendor-Push un-onboarded buyer)
 	// Fail-Closed Rule: Record commercial goods acceptance, but keep limit ₹0 and status PENDING.
-	h.DB.Model(&invoice).Updates(map[string]interface{}{
+	if err := tx.Model(&locked).Updates(map[string]interface{}{
 		"anchor_confirmed_at": now,
 		"status":              "VERIFIED", // Awaiting Admin Sanction before it can become LISTED
-	})
+	}).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to acknowledge delivery."})
+		return
+	}
 
 	meta, _ := json.Marshal(map[string]interface{}{
-		"invoiceNumber": invoice.InvoiceNumber,
-		"corporate":     invoice.Anchor.CorporateName,
-		"totalAmount":   invoice.TotalAmount,
+		"invoiceNumber": locked.InvoiceNumber,
+		"corporate":     locked.Anchor.CorporateName,
+		"totalAmount":   locked.TotalAmount,
 	})
 	metaStr := string(meta)
-	actor := invoice.Anchor.CorporateName
-	if invoice.Anchor.ContactEmail != nil {
-		actor = *invoice.Anchor.ContactEmail
+	actor := locked.Anchor.CorporateName
+	if locked.Anchor.ContactEmail != nil {
+		actor = *locked.Anchor.ContactEmail
 	}
-	h.DB.Create(&models.AuditLog{
+	if err := tx.Create(&models.AuditLog{
 		EntityType: "ANCHOR",
-		EntityID:   invoice.AnchorID,
+		EntityID:   locked.AnchorID,
 		Action:     "BUYER_DELIVERY_CONFIRMED_AWAITING_ADMIN_SANCTION",
 		ActorRole:  "ANCHOR",
 		ActorID:    &actor,
 		Metadata:   &metaStr,
-	})
+	}).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to write audit log."})
+		return
+	}
+
+	if err := tx.Commit().Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to commit acknowledgment."})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success":       true,

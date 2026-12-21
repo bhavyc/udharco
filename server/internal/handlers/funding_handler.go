@@ -143,14 +143,22 @@ func (h *FundingHandler) FundInvoice(c *gin.Context) {
 		InvoiceID:      invoice.ID,
 		InvestorID:     investor.ID,
 	}
-	tx.Create(&bid)
+	if err := tx.Create(&bid).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to record funding bid."})
+		return
+	}
 
 	// 4. Update Invoice Status to AWAITING_REMITTANCE
 	// NOTE: NO MONEY IS DISBURSED YET! Real payout happens exclusively when bank webhook confirms inward credit.
-	tx.Model(&invoice).Updates(map[string]interface{}{
+	if err := tx.Model(&invoice).Updates(map[string]interface{}{
 		"status":                   "AWAITING_REMITTANCE",
 		"upfront_disbursed_amount": fundAmount,
-	})
+	}).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to update invoice status."})
+		return
+	}
 
 	// 5. Audit Log (Commitment Stage)
 	meta, _ := json.Marshal(map[string]interface{}{
@@ -163,16 +171,24 @@ func (h *FundingHandler) FundInvoice(c *gin.Context) {
 		"securityRule":           "No disbursement before bank webhook confirms genuine inward credit to VAN.",
 	})
 	metaStr := string(meta)
-	tx.Create(&models.AuditLog{
+	if err := tx.Create(&models.AuditLog{
 		EntityType: "INVOICE",
 		EntityID:   invoice.ID,
 		Action:     "FUNDING_ALLOCATION_COMMITTED_AWAITING_BANK_REMITTANCE",
 		ActorRole:  "INVESTOR",
 		ActorID:    &investor.ID,
 		Metadata:   &metaStr,
-	})
+	}).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to write audit log."})
+		return
+	}
 
-	tx.Commit()
+	if err := tx.Commit().Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to commit funding allocation."})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -220,7 +236,7 @@ func (h *FundingHandler) SettleInvoice(c *gin.Context) {
 		repaymentAmount = *body.RepaymentAmount
 	}
 
-	settlement, msg, statusCode, errMsg := h.executeSettlement(&invoice, repaymentAmount)
+	settlement, msg, statusCode, errMsg := h.executeSettlement(invoice.ID, repaymentAmount)
 	if errMsg != "" {
 		c.JSON(statusCode, gin.H{"success": false, "error": errMsg, "message": msg})
 		return
@@ -233,16 +249,31 @@ func (h *FundingHandler) SettleInvoice(c *gin.Context) {
 	})
 }
 
-func (h *FundingHandler) executeSettlement(invoice *models.Invoice, repaymentAmount float64) (*models.SettlementRecord, string, int, string) {
+func (h *FundingHandler) executeSettlement(invoiceID string, repaymentAmount float64) (*models.SettlementRecord, string, int, string) {
+	tx := h.DB.Begin()
+	if tx.Error != nil {
+		return nil, "Failed to start settlement transaction.", http.StatusInternalServerError, "DB_TX_ERROR"
+	}
+
+	// Row-level write lock inside transaction prevents double-settlement races
+	var invoice models.Invoice
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Preload("Anchor").Preload("Seller").Preload("FundingBids.Investor").
+		Where("id = ?", invoiceID).First(&invoice).Error; err != nil {
+		tx.Rollback()
+		return nil, "Invoice not found.", http.StatusNotFound, "INVOICE_NOT_FOUND"
+	}
+
 	if invoice.Status != "FUNDED" {
+		tx.Rollback()
 		return nil, fmt.Sprintf("Invoice '%s' has status '%s'. Only FUNDED invoices can be settled.", invoice.InvoiceNumber, invoice.Status), http.StatusBadRequest, "INVOICE_NOT_SETTLEABLE"
 	}
 
 	principal := invoice.UpfrontDisbursedAmount
 	tenureYears := float64(invoice.TenureDays) / 365.0
 	expectedYield := principal * (invoice.DiscountRatePa / 100.0) * tenureYears
-	flatPlatformFee := math.Round((invoice.TotalAmount * invoice.PlatformFeePct / 100.0) * 100) / 100
-	platformSpread := math.Round(((principal * (1.0 / 100.0) * float64(invoice.TenureDays)) / 365.0) * 100) / 100
+	flatPlatformFee := math.Round((invoice.TotalAmount*invoice.PlatformFeePct/100.0)*100) / 100
+	platformSpread := math.Round(((principal*(1.0/100.0)*float64(invoice.TenureDays))/365.0)*100) / 100
 	platformFee := flatPlatformFee + platformSpread
 
 	settlementEngine := services.NewSettlementService()
@@ -255,7 +286,6 @@ func (h *FundingHandler) executeSettlement(invoice *models.Invoice, repaymentAmo
 		RecourseType:          invoice.RecourseType,
 	})
 
-	tx := h.DB.Begin()
 	now := time.Now()
 
 	settlement := models.SettlementRecord{
@@ -269,46 +299,68 @@ func (h *FundingHandler) executeSettlement(invoice *models.Invoice, repaymentAmo
 		InvoiceID:             invoice.ID,
 		SettledAt:             now,
 	}
-	tx.Create(&settlement)
+	if err := tx.Create(&settlement).Error; err != nil {
+		tx.Rollback()
+		return nil, fmt.Sprintf("Settlement record already exists for invoice '%s'.", invoice.InvoiceNumber), http.StatusBadRequest, "INVOICE_ALREADY_SETTLED"
+	}
 
 	if wf.SellerMarginReturned > 0 {
-		tx.Create(&models.EscrowTransaction{
+		note := fmt.Sprintf("15%% Escrow reserve returned to %s upon settlement", invoice.Seller.LegalName)
+		if err := tx.Create(&models.EscrowTransaction{
 			TransactionType: "SELLER_MARGIN_RELEASE",
 			Amount:          wf.SellerMarginReturned,
-			Notes:           &[]string{fmt.Sprintf("15%% Escrow reserve returned to %s upon settlement", invoice.Seller.LegalName)}[0],
+			Notes:           &note,
 			InvoiceID:       invoice.ID,
-		})
+		}).Error; err != nil {
+			tx.Rollback()
+			return nil, "Failed to record margin release transaction.", http.StatusInternalServerError, "DB_ERROR"
+		}
 	}
 
 	if len(invoice.FundingBids) > 0 {
 		bid := invoice.FundingBids[0]
 		inv := bid.Investor
 		if bid.FundingModel == "PRE_FUNDED_POOL" {
-			tx.Model(&inv).Update("escrow_balance", inv.EscrowBalance+wf.InvestorTotalPayout)
+			if err := tx.Model(&models.Investor{}).
+				Where("id = ?", inv.ID).
+				Update("escrow_balance", gorm.Expr("escrow_balance + ?", wf.InvestorTotalPayout)).Error; err != nil {
+				tx.Rollback()
+				return nil, "Failed to credit investor escrow balance.", http.StatusInternalServerError, "DB_ERROR"
+			}
 		} else {
-			tx.Create(&models.EscrowTransaction{
+			note := fmt.Sprintf("Per-Transaction Settlement: Principal (₹%.2f) + Yield (₹%.2f) remitted outward to NBFC (%s)", wf.InvestorPrincipalPaid, wf.InvestorInterestPaid, inv.EntityName)
+			if err := tx.Create(&models.EscrowTransaction{
 				TransactionType: "INVESTOR_PAYOUT",
 				Amount:          wf.InvestorTotalPayout,
-				Notes:           &[]string{fmt.Sprintf("Per-Transaction Settlement: Principal (₹%.2f) + Yield (₹%.2f) remitted outward to NBFC (%s)", wf.InvestorPrincipalPaid, wf.InvestorInterestPaid, inv.EntityName)}[0],
+				Notes:           &note,
 				InvoiceID:       invoice.ID,
-			})
+			}).Error; err != nil {
+				tx.Rollback()
+				return nil, "Failed to record investor payout transaction.", http.StatusInternalServerError, "DB_ERROR"
+			}
 		}
 	}
 
-	tx.Exec(`
+	if err := tx.Exec(`
 		UPDATE anchors
 		SET current_exposure = GREATEST(0, current_exposure - ?)
 		WHERE id = ?
-	`, wf.TotalReceived, invoice.AnchorID)
+	`, wf.TotalReceived, invoice.AnchorID).Error; err != nil {
+		tx.Rollback()
+		return nil, "Failed to update anchor exposure.", http.StatusInternalServerError, "DB_ERROR"
+	}
 
 	finalStatus := "SETTLED"
 	if wf.Outcome == "DEFAULT" {
 		finalStatus = "DEFAULTED"
 	}
-	tx.Model(invoice).Updates(map[string]interface{}{
+	if err := tx.Model(&invoice).Updates(map[string]interface{}{
 		"status":     finalStatus,
 		"settled_at": now,
-	})
+	}).Error; err != nil {
+		tx.Rollback()
+		return nil, "Failed to update invoice settlement status.", http.StatusInternalServerError, "DB_ERROR"
+	}
 
 	meta, _ := json.Marshal(map[string]interface{}{
 		"invoiceNumber":        invoice.InvoiceNumber,
@@ -322,15 +374,21 @@ func (h *FundingHandler) executeSettlement(invoice *models.Invoice, repaymentAmo
 		"notes":                wf.Notes,
 	})
 	metaStr := string(meta)
-	tx.Create(&models.AuditLog{
+	if err := tx.Create(&models.AuditLog{
 		EntityType: "INVOICE",
 		EntityID:   invoice.ID,
 		Action:     "INVOICE_SETTLEMENT_WATERFALL_EXECUTED",
 		ActorRole:  "SYSTEM",
 		Metadata:   &metaStr,
-	})
+	}).Error; err != nil {
+		tx.Rollback()
+		return nil, "Failed to write settlement audit log.", http.StatusInternalServerError, "DB_ERROR"
+	}
 
-	tx.Commit()
+	if err := tx.Commit().Error; err != nil {
+		tx.Rollback()
+		return nil, "Failed to commit settlement transaction.", http.StatusInternalServerError, "DB_ERROR"
+	}
 
 	msg := fmt.Sprintf("Invoice %s fully settled! 15%% escrow margin (₹%.2f) returned to MSME Seller.", invoice.InvoiceNumber, wf.SellerMarginReturned)
 	if wf.Outcome != "FULL_PAYMENT" {
@@ -412,57 +470,55 @@ func (h *FundingHandler) EscrowWebhook(c *gin.Context) {
 		idempotencyKey = fmt.Sprintf("UTR-%d", time.Now().UnixNano())
 	}
 
-	// Idempotency check
-	var existingEvent models.WebhookEvent
-	if err := h.DB.Where("idempotency_key = ?", idempotencyKey).First(&existingEvent).Error; err == nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": fmt.Sprintf("Idempotent replay: Webhook event '%s' was already processed. Duplicate payout blocked.", idempotencyKey),
-			"status":  "DUPLICATE_SKIPPED",
-		})
-		return
-	}
-
-	// Record Webhook Event
+	// Atomic Idempotency Gate: rely on uniqueIndex on webhook_events.idempotency_key
+	// so two concurrent identical deliveries cannot both pass a check-then-insert race.
 	payload, _ := json.Marshal(raw)
 	provider := raw.Provider
 	if provider == "" {
 		provider = "ICICI_ESCROW"
 	}
+	eventType := strings.ToUpper(strings.TrimSpace(raw.Event))
+	if eventType == "" {
+		eventType = "REPAYMENT_RECEIVED"
+	}
 	event := models.WebhookEvent{
 		IdempotencyKey: idempotencyKey,
 		Provider:       provider,
-		EventType:      "REPAYMENT_RECEIVED",
+		EventType:      eventType,
 		Payload:        string(payload),
 		Status:         "PROCESSED",
 		ProcessedAt:    time.Now(),
 	}
-	h.DB.Create(&event)
+	if err := h.DB.Create(&event).Error; err != nil {
+		errLower := strings.ToLower(err.Error())
+		if strings.Contains(errLower, "duplicate") || strings.Contains(errLower, "unique") || strings.Contains(errLower, "23505") {
+			c.JSON(http.StatusOK, gin.H{
+				"success": true,
+				"message": fmt.Sprintf("Idempotent replay: Webhook event '%s' was already processed. Duplicate payout blocked.", idempotencyKey),
+				"status":  "DUPLICATE_SKIPPED",
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to record webhook event."})
+		return
+	}
 
 	// Match VAN to Invoice
 	var invoice models.Invoice
-	if err := h.DB.Preload("Anchor").Preload("Seller").Preload("FundingBids.Investor").Where("virtual_account_number = ?", van).First(&invoice).Error; err != nil {
+	if err := h.DB.Select("id", "status").Where("virtual_account_number = ?", van).First(&invoice).Error; err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": "Webhook logged. No invoice matching this VAN."})
 		return
 	}
 
-	// Case 1: Inward Remittance from NBFC into designated invoice VAN
-	if invoice.Status == "AWAITING_REMITTANCE" {
-		requiredAmount := invoice.UpfrontDisbursedAmount
-		if requiredAmount <= 0 {
-			requiredAmount = math.Round(invoice.TotalAmount * 0.84)
-		}
+	isRemittanceEvent := eventType == "INWARD_REMITTANCE_CONFIRMED"
 
-		if amount < requiredAmount {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"success": false,
-				"error":   "INSUFFICIENT_REMITTANCE",
-				"message": fmt.Sprintf("Received ₹%.2f but required MSME advance is ₹%.2f. Payout halted pending full funding.", amount, requiredAmount),
-			})
+	// Case 1: Inward Remittance from NBFC into designated invoice VAN
+	if isRemittanceEvent || invoice.Status == "AWAITING_REMITTANCE" {
+		tx := h.DB.Begin()
+		if tx.Error != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to start webhook transaction."})
 			return
 		}
-
-		tx := h.DB.Begin()
 
 		var locked models.Invoice
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("Seller").Preload("Anchor").Preload("FundingBids").Where("id = ?", invoice.ID).First(&locked).Error; err != nil {
@@ -473,7 +529,26 @@ func (h *FundingHandler) EscrowWebhook(c *gin.Context) {
 
 		if locked.Status != "AWAITING_REMITTANCE" {
 			tx.Rollback()
-			c.JSON(http.StatusOK, gin.H{"success": true, "message": "Invoice was already funded by a preceding webhook."})
+			c.JSON(http.StatusOK, gin.H{
+				"success": true,
+				"message": "Invoice was already funded by a preceding remittance webhook. Duplicate disbursement and accidental settlement blocked.",
+				"status":  "ALREADY_FUNDED_SKIPPED",
+			})
+			return
+		}
+
+		requiredAmount := locked.UpfrontDisbursedAmount
+		if requiredAmount <= 0 {
+			requiredAmount = math.Round(locked.TotalAmount * 0.84)
+		}
+
+		if amount < requiredAmount {
+			tx.Rollback()
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"error":   "INSUFFICIENT_REMITTANCE",
+				"message": fmt.Sprintf("Received ₹%.2f but required MSME advance is ₹%.2f. Payout halted pending full funding.", amount, requiredAmount),
+			})
 			return
 		}
 
@@ -486,38 +561,56 @@ func (h *FundingHandler) EscrowWebhook(c *gin.Context) {
 		}
 
 		// 1. Record Inward Credit from NBFC
-		tx.Create(&models.EscrowTransaction{
+		inwardNote := fmt.Sprintf("Bank Webhook Verified: Remittance of ₹%.2f (UTR: %s) received into VAN %s", amount, utr, van)
+		if err := tx.Create(&models.EscrowTransaction{
 			TransactionType: "DIRECT_NBFC_INWARD",
 			Amount:          amount,
-			Notes:           &[]string{fmt.Sprintf("Bank Webhook Verified: Remittance of ₹%.2f (UTR: %s) received into VAN %s", amount, utr, van)}[0],
+			Notes:           &inwardNote,
 			InvoiceID:       locked.ID,
-		})
+		}).Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to record inward credit."})
+			return
+		}
 
 		// 2. Disburse 84% upfront cash advance to MSME Seller
-		tx.Create(&models.EscrowTransaction{
+		payoutNote := fmt.Sprintf("84%% Upfront cash advance disbursed to %s bank account upon bank-verified remittance", locked.Seller.LegalName)
+		if err := tx.Create(&models.EscrowTransaction{
 			TransactionType: "INVESTOR_PAYOUT",
 			Amount:          requiredAmount,
-			Notes:           &[]string{fmt.Sprintf("84%% Upfront cash advance disbursed to %s bank account upon bank-verified remittance", locked.Seller.LegalName)}[0],
+			Notes:           &payoutNote,
 			InvoiceID:       locked.ID,
-		})
+		}).Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to record advance payout."})
+			return
+		}
 
 		// 3. Confirm Funding Bid
 		if len(locked.FundingBids) > 0 {
-			tx.Model(&locked.FundingBids[0]).Updates(map[string]interface{}{
+			if err := tx.Model(&locked.FundingBids[0]).Updates(map[string]interface{}{
 				"status":            "CONFIRMED",
 				"payment_reference": utr,
-			})
+			}).Error; err != nil {
+				tx.Rollback()
+				c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to confirm funding bid."})
+				return
+			}
 		}
 
 		// 4. Register CERSAI charge & transition to FUNDED
 		now := time.Now()
 		cersaiID := fmt.Sprintf("CERSAI-SEC-%d", now.Unix()%100000000)
-		tx.Model(&locked).Updates(map[string]interface{}{
+		if err := tx.Model(&locked).Updates(map[string]interface{}{
 			"status":             "FUNDED",
 			"funded_at":          now,
 			"cersai_security_id": cersaiID,
 			"cersai_status":      "REGISTERED",
-		})
+		}).Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to update invoice status to FUNDED."})
+			return
+		}
 
 		// 5. Audit Log
 		meta, _ := json.Marshal(map[string]interface{}{
@@ -530,15 +623,23 @@ func (h *FundingHandler) EscrowWebhook(c *gin.Context) {
 			"verificationMechanism": "Bank Core Webhook (Idempotent)",
 		})
 		metaStr := string(meta)
-		tx.Create(&models.AuditLog{
+		if err := tx.Create(&models.AuditLog{
 			EntityType: "INVOICE",
 			EntityID:   locked.ID,
 			Action:     "INVOICE_FUNDED_VIA_VERIFIED_BANK_WEBHOOK",
 			ActorRole:  "SYSTEM",
 			Metadata:   &metaStr,
-		})
+		}).Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to write audit log."})
+			return
+		}
 
-		tx.Commit()
+		if err := tx.Commit().Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to commit webhook disbursement."})
+			return
+		}
 
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
@@ -549,14 +650,20 @@ func (h *FundingHandler) EscrowWebhook(c *gin.Context) {
 		return
 	}
 
-	// Case 2: Repayment from Debtor (when invoice is already FUNDED)
+	// Case 2: Repayment from Debtor (only when explicitly not an inward funding remittance event)
 	if invoice.Status == "FUNDED" {
 		repay := amount
 		if repay <= 0 {
-			repay = invoice.TotalAmount
+			var fullInv models.Invoice
+			h.DB.Select("total_amount").Where("id = ?", invoice.ID).First(&fullInv)
+			repay = fullInv.TotalAmount
 		}
-		settlement, msg, statusCode, errMsg := h.executeSettlement(&invoice, repay)
+		settlement, msg, statusCode, errMsg := h.executeSettlement(invoice.ID, repay)
 		if errMsg != "" {
+			if errMsg == "INVOICE_NOT_SETTLEABLE" || errMsg == "INVOICE_ALREADY_SETTLED" {
+				c.JSON(http.StatusOK, gin.H{"success": true, "message": msg, "status": "ALREADY_SETTLED_SKIPPED"})
+				return
+			}
 			c.JSON(statusCode, gin.H{"success": false, "error": errMsg, "message": msg})
 			return
 		}
@@ -571,9 +678,26 @@ func (h *FundingHandler) EscrowWebhook(c *gin.Context) {
 func (h *FundingHandler) TriggerRecourse(c *gin.Context) {
 	invoiceID := c.Param("id")
 
+	tx := h.DB.Begin()
+	if tx.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to start recourse transaction."})
+		return
+	}
+
 	var invoice models.Invoice
-	if err := h.DB.Preload("Seller").Where("id = ?", invoiceID).First(&invoice).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("Seller").Where("id = ?", invoiceID).First(&invoice).Error; err != nil {
+		tx.Rollback()
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Invoice not found."})
+		return
+	}
+
+	if invoice.Status != "FUNDED" && invoice.Status != "DISPUTED" && invoice.Status != "DEFAULTED" {
+		tx.Rollback()
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "INVOICE_NOT_ELIGIBLE_FOR_RECOURSE",
+			"message": fmt.Sprintf("Invoice '%s' has status '%s'. Recourse can only be triggered for FUNDED, DISPUTED, or DEFAULTED invoices.", invoice.InvoiceNumber, invoice.Status),
+		})
 		return
 	}
 
@@ -587,23 +711,35 @@ func (h *FundingHandler) TriggerRecourse(c *gin.Context) {
 		mandateID = *invoice.Seller.EnachMandateID
 	}
 
-	tx := h.DB.Begin()
-	tx.Model(&invoice).Update("status", "SETTLED")
+	if err := tx.Model(&invoice).Update("status", "SETTLED").Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to update invoice status."})
+		return
+	}
 
 	// Atomically release Anchor exposure upon recourse recovery closure
-	tx.Exec(`
+	if err := tx.Exec(`
 		UPDATE anchors
 		SET current_exposure = GREATEST(0, current_exposure - ?)
 		WHERE id = ?
-	`, invoice.TotalAmount, invoice.AnchorID)
+	`, invoice.TotalAmount, invoice.AnchorID).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to release anchor exposure."})
+		return
+	}
 
+	note := fmt.Sprintf("e-NACH recourse auto-debit executed against %s mandate %s", invoice.Seller.LegalName, mandateID)
 	escrowTx := models.EscrowTransaction{
 		TransactionType: "RECOURSE_RECOVERY",
 		Amount:          amount,
-		Notes:           &[]string{fmt.Sprintf("e-NACH recourse auto-debit executed against %s mandate %s", invoice.Seller.LegalName, mandateID)}[0],
+		Notes:           &note,
 		InvoiceID:       invoice.ID,
 	}
-	tx.Create(&escrowTx)
+	if err := tx.Create(&escrowTx).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to record recourse transaction."})
+		return
+	}
 
 	meta, _ := json.Marshal(map[string]interface{}{
 		"invoiceNumber":   invoice.InvoiceNumber,
@@ -612,14 +748,22 @@ func (h *FundingHandler) TriggerRecourse(c *gin.Context) {
 		"recourseLaw":     "Factoring Regulation Act, 2011 Section 10",
 	})
 	metaStr := string(meta)
-	tx.Create(&models.AuditLog{
+	if err := tx.Create(&models.AuditLog{
 		EntityType: "INVOICE",
 		EntityID:   invoice.ID,
 		Action:     "RECOURSE_RECOVERY_EXECUTED",
 		ActorRole:  "ADMIN",
 		Metadata:   &metaStr,
-	})
-	tx.Commit()
+	}).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to write recourse audit log."})
+		return
+	}
+	if err := tx.Commit().Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to commit recourse recovery."})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success":     true,

@@ -8,6 +8,11 @@ import (
 	"github.com/joho/godotenv"
 )
 
+// DefaultSellerLimit is the single source of truth for the default MSME seller facility
+// limit (₹5 Lakh) assigned while Account Aggregator scoring is mocked.
+// Admin approval is required for higher limits.
+const DefaultSellerLimit = 500000.0
+
 type Config struct {
 	Port                   string
 	DatabaseURL            string
