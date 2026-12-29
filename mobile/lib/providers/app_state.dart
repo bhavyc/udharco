@@ -288,10 +288,15 @@ class AppState extends ChangeNotifier {
     required double totalAmount,
     required String dueDate,
     required String irn,
+    int tenureDays = 90,
+    String financialYear = '2026-27',
     String pricingModel = 'NET_DISBURSED',
     String recourseType = 'RECOURSE',
     String? ewayBillNo,
     String? poNumber,
+    Map<String, dynamic>? newBuyer,
+    String? invoiceDocumentUrl,
+    String? invoiceDocumentName,
   }) async {
     _isLoading = true;
     notifyListeners();
@@ -303,10 +308,15 @@ class AppState extends ChangeNotifier {
       totalAmount: totalAmount,
       dueDate: dueDate,
       irn: irn,
+      tenureDays: tenureDays,
+      financialYear: financialYear,
       pricingModel: pricingModel,
       recourseType: recourseType,
       ewayBillNo: ewayBillNo,
       poNumber: poNumber,
+      newBuyer: newBuyer,
+      invoiceDocumentUrl: invoiceDocumentUrl,
+      invoiceDocumentName: invoiceDocumentName,
     );
 
     if (res['success'] == true) {

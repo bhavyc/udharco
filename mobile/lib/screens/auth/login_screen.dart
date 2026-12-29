@@ -12,16 +12,27 @@ class LoginScreen extends StatefulWidget {
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends State<LoginScreen> {
+class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStateMixin {
   final _mobileController = TextEditingController();
   final _otpController = TextEditingController();
+  late final AnimationController _entryCtrl;
   bool _otpSent = false;
 
   bool _isSubmitting = false;
   String? _error;
 
   @override
+  void initState() {
+    super.initState();
+    _entryCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 650),
+    )..forward();
+  }
+
+  @override
   void dispose() {
+    _entryCtrl.dispose();
     _mobileController.dispose();
     _otpController.dispose();
     super.dispose();
@@ -40,6 +51,7 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     final res = await ApiService.requestSellerOtp(mobile);
+    if (!mounted) return;
     setState(() {
       _isSubmitting = false;
       if (res['success'] == true) {
@@ -96,358 +108,360 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final fadeAnim = CurvedAnimation(parent: _entryCtrl, curve: Curves.easeOutCubic);
+
     return Scaffold(
       backgroundColor: AppTheme.bgDark,
       body: WebGridBackground(
         child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const SizedBox(height: 16),
-
-                // Exact Website Brand Header (Indigo -> Emerald gradient mark + UdharCo)
-                Center(
-                  child: Column(
-                    children: [
-                      Container(
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [AppTheme.indigo, AppTheme.primary],
-                            begin: Alignment.bottomLeft,
-                            end: Alignment.topRight,
-                          ),
-                          borderRadius: BorderRadius.circular(14),
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppTheme.indigo.withValues(alpha: 0.22),
-                              blurRadius: 16,
-                              offset: const Offset(0, 6),
-                            ),
-                          ],
-                        ),
-                        child: const Center(
-                          child: Text(
-                            'U',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 22,
-                            ),
-                          ),
-                        ),
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: AnimatedBuilder(
+                  animation: fadeAnim,
+                  builder: (context, child) {
+                    return Opacity(
+                      opacity: fadeAnim.value,
+                      child: Transform.translate(
+                        offset: Offset(0, 20 * (1 - fadeAnim.value)),
+                        child: child,
                       ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'UdharCo',
-                        style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.5,
-                          color: AppTheme.midnightNavy,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFECFDF5),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: const Color(0xFFA7F3D0)),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.shield_outlined, size: 12, color: AppTheme.primaryDark),
-                            SizedBox(width: 5),
-                            Text(
-                              'MSME Factoring Portal',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.primaryDark,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-
-                // Main Website-Style Crisp White Card
-                Container(
-                  padding: const EdgeInsets.all(22),
-                  decoration: AppTheme.luxuryCardDecoration(radius: 24),
+                    );
+                  },
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Green MSME Working Capital Callout (exact match to web login/page.tsx line 421)
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFECFDF5).withValues(alpha: 0.8),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFFD1FAE5)),
-                        ),
-                        child: const Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      // Brand Mark
+                      Center(
+                        child: Column(
                           children: [
-                            Icon(Icons.bolt_rounded, color: AppTheme.primary, size: 18),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'MSME Working Capital: Discount verified invoices upon corporate buyer confirmation.',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Color(0xFF064E3B),
-                                  fontWeight: FontWeight.w600,
-                                  height: 1.35,
+                            Container(
+                              width: 54,
+                              height: 54,
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                  colors: [Color(0xFF0F172A), AppTheme.primary],
+                                  begin: Alignment.bottomLeft,
+                                  end: Alignment.topRight,
                                 ),
+                                borderRadius: BorderRadius.circular(16),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: AppTheme.primary.withValues(alpha: 0.25),
+                                    blurRadius: 20,
+                                    offset: const Offset(0, 8),
+                                  ),
+                                ],
+                              ),
+                              child: const Center(
+                                child: Text(
+                                  'U',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 24,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            const Text(
+                              'UdharCo',
+                              style: TextStyle(
+                                fontSize: 28,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -0.6,
+                                color: AppTheme.midnightNavy,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Instant MSME Working Capital & Escrow',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.textMuted,
                               ),
                             ),
                           ],
                         ),
                       ),
 
-                      const SizedBox(height: 18),
+                      const SizedBox(height: 26),
 
-                      if (_error != null)
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 16),
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFEF2F2),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFFFECACA)),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.error_outline, color: AppTheme.accentRed, size: 17),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _error!,
-                                  style: const TextStyle(fontSize: 12, color: Color(0xFF991B1B), fontWeight: FontWeight.w600),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-
-                      if (!_otpSent) ...[
-                        const Text(
-                          'Registered Mobile Number',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF334155),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Container(
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFFCBD5E1)),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                                decoration: const BoxDecoration(
-                                  color: Color(0xFFF8FAFC),
-                                  borderRadius: BorderRadius.horizontal(left: Radius.circular(11)),
-                                  border: Border(right: BorderSide(color: Color(0xFFE2E8F0))),
-                                ),
-                                child: const Text(
-                                  '+91',
-                                  style: TextStyle(
-                                    color: AppTheme.textSecondary,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                child: TextField(
-                                  controller: _mobileController,
-                                  keyboardType: TextInputType.phone,
-                                  maxLength: 10,
-                                  style: const TextStyle(
-                                    color: AppTheme.textPrimary,
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                  decoration: const InputDecoration(
-                                    hintText: 'Enter 10-digit mobile number',
-                                    counterText: '',
-                                    border: InputBorder.none,
-                                    enabledBorder: InputBorder.none,
-                                    focusedBorder: InputBorder.none,
-                                    filled: false,
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        SizedBox(
-                          height: 48,
-                          child: ElevatedButton(
-                            onPressed: _isSubmitting ? null : _handleRequestOtp,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppTheme.primary,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                            child: _isSubmitting
-                                ? const SizedBox(
-                                    height: 20,
-                                    width: 20,
-                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                  )
-                                : const Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text('Send OTP via SMS', style: TextStyle(fontWeight: FontWeight.w700)),
-                                      SizedBox(width: 8),
-                                      Icon(Icons.arrow_forward_rounded, size: 17),
-                                    ],
-                                  ),
-                          ),
-                        ),
-                      ] else ...[
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      // Clean Animated Auth Card
+                      Container(
+                        padding: const EdgeInsets.all(24),
+                        decoration: AppTheme.luxuryCardDecoration(radius: 26),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const Text(
-                              'Enter 6-Digit OTP',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF334155),
-                              ),
-                            ),
-                            GestureDetector(
-                              onTap: () => setState(() {
-                                _otpSent = false;
-                                _otpController.clear();
-                              }),
-                              child: const Text(
-                                'Change Number',
-                                style: TextStyle(
-                                  color: AppTheme.primaryDark,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
+                            if (_error != null)
+                              Container(
+                                margin: const EdgeInsets.only(bottom: 16),
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF2F2),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: const Color(0xFFFECACA)),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.error_outline, color: AppTheme.accentRed, size: 17),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        _error!,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: Color(0xFF991B1B),
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
+
+                            AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 300),
+                              switchInCurve: Curves.easeOutCubic,
+                              switchOutCurve: Curves.easeInCubic,
+                              transitionBuilder: (child, anim) {
+                                return FadeTransition(
+                                  opacity: anim,
+                                  child: SlideTransition(
+                                    position: Tween<Offset>(
+                                      begin: const Offset(0.05, 0),
+                                      end: Offset.zero,
+                                    ).animate(anim),
+                                    child: child,
+                                  ),
+                                );
+                              },
+                              child: !_otpSent
+                                  ? Column(
+                                      key: const ValueKey('mobile_step'),
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        const Text(
+                                          'Sign in with Mobile',
+                                          style: TextStyle(
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w800,
+                                            color: AppTheme.midnightNavy,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        const Text(
+                                          'Enter your registered 10-digit business mobile.',
+                                          style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                                        ),
+                                        const SizedBox(height: 18),
+                                        Container(
+                                          decoration: BoxDecoration(
+                                            color: Colors.white,
+                                            borderRadius: BorderRadius.circular(14),
+                                            border: Border.all(color: const Color(0xFFCBD5E1)),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+                                                decoration: const BoxDecoration(
+                                                  color: Color(0xFFF8FAFC),
+                                                  borderRadius: BorderRadius.horizontal(left: Radius.circular(13)),
+                                                  border: Border(right: BorderSide(color: Color(0xFFE2E8F0))),
+                                                ),
+                                                child: const Text(
+                                                  '+91',
+                                                  style: TextStyle(
+                                                    color: AppTheme.textSecondary,
+                                                    fontSize: 13.5,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                              ),
+                                              Expanded(
+                                                child: TextField(
+                                                  controller: _mobileController,
+                                                  keyboardType: TextInputType.phone,
+                                                  maxLength: 10,
+                                                  style: const TextStyle(
+                                                    color: AppTheme.textPrimary,
+                                                    fontSize: 15,
+                                                    fontWeight: FontWeight.w700,
+                                                    letterSpacing: 0.6,
+                                                  ),
+                                                  decoration: const InputDecoration(
+                                                    hintText: '9876543210',
+                                                    counterText: '',
+                                                    border: InputBorder.none,
+                                                    enabledBorder: InputBorder.none,
+                                                    focusedBorder: InputBorder.none,
+                                                    filled: false,
+                                                    contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(height: 18),
+                                        SizedBox(
+                                          height: 50,
+                                          child: ElevatedButton(
+                                            onPressed: _isSubmitting ? null : _handleRequestOtp,
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: AppTheme.midnightNavy,
+                                              foregroundColor: Colors.white,
+                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                            ),
+                                            child: _isSubmitting
+                                                ? const SizedBox(
+                                                    height: 20,
+                                                    width: 20,
+                                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                                  )
+                                                : const Row(
+                                                    mainAxisAlignment: MainAxisAlignment.center,
+                                                    children: [
+                                                      Text('Continue', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                                                      SizedBox(width: 8),
+                                                      Icon(Icons.arrow_forward_rounded, size: 17),
+                                                    ],
+                                                  ),
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Column(
+                                      key: const ValueKey('otp_step'),
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        Row(
+                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            const Text(
+                                              'Verify 6-Digit OTP',
+                                              style: TextStyle(
+                                                fontSize: 17,
+                                                fontWeight: FontWeight.w800,
+                                                color: AppTheme.midnightNavy,
+                                              ),
+                                            ),
+                                            GestureDetector(
+                                              onTap: () => setState(() {
+                                                _otpSent = false;
+                                                _otpController.clear();
+                                              }),
+                                              child: const Text(
+                                                'Change',
+                                                style: TextStyle(
+                                                  color: AppTheme.primaryDark,
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'Sent to +91 ${_mobileController.text.trim()}',
+                                          style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                                        ),
+                                        const SizedBox(height: 18),
+                                        TextField(
+                                          controller: _otpController,
+                                          keyboardType: TextInputType.number,
+                                          maxLength: 6,
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                            color: AppTheme.textPrimary,
+                                            fontSize: 22,
+                                            letterSpacing: 10,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                          decoration: const InputDecoration(
+                                            hintText: '••••••',
+                                            hintStyle: TextStyle(color: Color(0xFF94A3B8), letterSpacing: 10),
+                                            counterText: '',
+                                          ),
+                                        ),
+                                        const SizedBox(height: 18),
+                                        SizedBox(
+                                          height: 50,
+                                          child: ElevatedButton(
+                                            onPressed: _isSubmitting ? null : _handleVerifySellerOtp,
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: AppTheme.primary,
+                                              foregroundColor: Colors.white,
+                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                            ),
+                                            child: _isSubmitting
+                                                ? const SizedBox(
+                                                    height: 20,
+                                                    width: 20,
+                                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                                  )
+                                                : const Row(
+                                                    mainAxisAlignment: MainAxisAlignment.center,
+                                                    children: [
+                                                      Text('Unlock Treasury', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                                                      SizedBox(width: 8),
+                                                      Icon(Icons.lock_open_rounded, size: 17),
+                                                    ],
+                                                  ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: _otpController,
-                          keyboardType: TextInputType.number,
-                          maxLength: 6,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: AppTheme.textPrimary,
-                            fontSize: 22,
-                            letterSpacing: 10,
-                            fontWeight: FontWeight.w800,
-                          ),
-                          decoration: const InputDecoration(
-                            hintText: '••••••',
-                            hintStyle: TextStyle(color: Color(0xFF94A3B8), letterSpacing: 10),
-                            counterText: '',
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        SizedBox(
-                          height: 48,
-                          child: ElevatedButton(
-                            onPressed: _isSubmitting ? null : _handleVerifySellerOtp,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppTheme.primary,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                            child: _isSubmitting
-                                ? const SizedBox(
-                                    height: 20,
-                                    width: 20,
-                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                  )
-                                : const Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text('Verify & Sign In', style: TextStyle(fontWeight: FontWeight.w700)),
-                                      SizedBox(width: 8),
-                                      Icon(Icons.check_circle_outline_rounded, size: 17),
-                                    ],
+                      ),
+
+                      const SizedBox(height: 16),
+
+                      InkWell(
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const SellerSignupScreen()),
+                          );
+                        },
+                        borderRadius: BorderRadius.circular(16),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                          decoration: AppTheme.luxuryCardDecoration(radius: 16),
+                          child: const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.verified_user_outlined, color: AppTheme.primaryDark, size: 17),
+                              SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  'New MSME? Complete 6-Step Instant KYC',
+                                  style: TextStyle(
+                                    color: AppTheme.midnightNavy,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12.5,
                                   ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              SizedBox(width: 4),
+                              Icon(Icons.arrow_forward_ios_rounded, color: AppTheme.textMuted, size: 13),
+                            ],
                           ),
                         ),
-                      ],
+                      ),
                     ],
                   ),
                 ),
-
-                const SizedBox(height: 20),
-
-                // First-time onboarding card
-                InkWell(
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const SellerSignupScreen()),
-                    );
-                  },
-                  borderRadius: BorderRadius.circular(16),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                    decoration: AppTheme.luxuryCardDecoration(radius: 16),
-                    child: const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.verified_user_outlined, color: AppTheme.primary, size: 17),
-                        SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            'First time on UdharCo? Complete 6-Step MSME KYC',
-                            style: TextStyle(
-                              color: AppTheme.midnightNavy,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12.5,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        SizedBox(width: 4),
-                        Icon(Icons.arrow_forward_ios_rounded, color: AppTheme.textMuted, size: 13),
-                      ],
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 18),
-                const Text(
-                  'Corporate Anchors & Institutional Investors:\nPlease sign in via UdharCo Web Portal.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: AppTheme.textMuted,
-                    fontSize: 11,
-                    height: 1.45,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),

@@ -302,28 +302,44 @@ class ApiService {
     required double totalAmount,
     required String dueDate,
     required String irn,
+    int tenureDays = 90,
+    String financialYear = '2026-27',
     String pricingModel = 'NET_DISBURSED',
     String recourseType = 'RECOURSE',
     String? ewayBillNo,
     String? poNumber,
+    Map<String, dynamic>? newBuyer,
+    String? invoiceDocumentUrl,
+    String? invoiceDocumentName,
   }) async {
     try {
+      final payload = <String, dynamic>{
+        'sellerId': sellerId,
+        'anchorId': anchorId,
+        'invoiceNumber': invoiceNumber,
+        'totalAmount': totalAmount,
+        'tenureDays': tenureDays,
+        'financialYear': financialYear,
+        'dueDate': dueDate,
+        'irn': irn,
+        'pricingModel': pricingModel,
+        'recourseType': recourseType,
+        'ewayBillNo': ewayBillNo,
+        'poNumber': poNumber,
+      };
+      if (newBuyer != null) {
+        payload['newBuyer'] = newBuyer;
+      }
+      if (invoiceDocumentUrl != null && invoiceDocumentUrl.isNotEmpty) {
+        payload['invoiceDocumentUrl'] = invoiceDocumentUrl;
+        payload['invoiceDocumentName'] = invoiceDocumentName ?? 'Tax_Invoice.pdf';
+      }
+
       final response = await http.post(
         Uri.parse('$baseUrl/api/v1/invoices'),
         headers: _headers,
-        body: json.encode({
-          'sellerId': sellerId,
-          'anchorId': anchorId,
-          'invoiceNumber': invoiceNumber,
-          'totalAmount': totalAmount,
-          'dueDate': dueDate,
-          'irn': irn,
-          'pricingModel': pricingModel,
-          'recourseType': recourseType,
-          'ewayBillNo': ewayBillNo,
-          'poNumber': poNumber,
-        }),
-      ).timeout(const Duration(seconds: 5));
+        body: json.encode(payload),
+      ).timeout(const Duration(seconds: 8));
 
       return json.decode(response.body);
     } catch (e) {
