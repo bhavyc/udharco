@@ -174,7 +174,7 @@ export default function AdminDashboardClient({
   });
 
   const [editSellerModal, setEditSellerModal] = useState<Seller | null>(null);
-  const [editSellerForm, setEditSellerForm] = useState({ creditLimit: 5000000, creditLimitStatus: "SANCTIONED", kycStatus: "VERIFIED" });
+  const [editSellerForm, setEditSellerForm] = useState({ creditLimit: 500000, creditLimitStatus: "SANCTIONED", kycStatus: "VERIFIED" });
 
   const [editAnchorModal, setEditAnchorModal] = useState<Anchor | null>(null);
   const [editAnchorForm, setEditAnchorForm] = useState({ maxExposureLimit: 50000000, creditRating: "AAA" });

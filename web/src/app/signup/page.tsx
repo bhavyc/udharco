@@ -93,7 +93,7 @@ function SellerSignupContent() {
   const [creditData, setCreditData] = useState<CreditScoreResponse | null>(null);
 
   // Step 6: Sanctioned Limit & Anchor (Dynamic)
-  const [sanctionedLimit, setSanctionedLimit] = useState<number>(5000000);
+  const [sanctionedLimit, setSanctionedLimit] = useState<number>(500000);
   const [backendAnchors, setBackendAnchors] = useState<BackendAnchor[]>([]);
   const [primaryAnchor, setPrimaryAnchor] = useState<string>("");
   const [customAnchorName, setCustomAnchorName] = useState<string>("");
@@ -349,7 +349,7 @@ function SellerSignupContent() {
         bankIfsc: bankIfsc.toUpperCase().trim(),
         enachMandateId: mandateId,
         primaryAnchor: chosenBuyer,
-        sanctionedLimit: creditData?.sanctionedLimit || sanctionedLimit || 5000000,
+        sanctionedLimit: creditData?.sanctionedLimit || sanctionedLimit || 500000,
       };
 
       const res = await fetch("/api/v1/auth/seller/complete-signup", {
@@ -662,7 +662,7 @@ function SellerSignupContent() {
                 <div>
                   <span className="text-xs font-semibold block">6. Sanctioned Limit</span>
                   <span className="text-[11px] font-mono text-slate-500">
-                    {creditData?.sanctionedLimitFormatted || "₹50,00,000"} Credit Line
+                    {creditData?.sanctionedLimitFormatted || "₹5,00,000"} Credit Line
                   </span>
                 </div>
               </div>
@@ -1150,7 +1150,7 @@ function SellerSignupContent() {
                   Approved Invoice Discounting Line
                 </span>
                 <div className="text-3xl sm:text-4xl md:text-5xl font-black font-mono tracking-tight text-white">
-                  {creditData?.sanctionedLimitFormatted || "₹50,00,000"}
+                  {creditData?.sanctionedLimitFormatted || "₹5,00,000"}
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-4 pt-2 text-xs text-emerald-100 font-medium">
                   <span>✓ {creditData?.upfrontAdvancePct || 84}% Cash Upfront</span>

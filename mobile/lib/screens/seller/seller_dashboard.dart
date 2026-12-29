@@ -27,7 +27,7 @@ class SellerDashboard extends StatelessWidget {
     final totalVolume = invoices.fold(0.0, (s, i) => s + i.totalAmount);
     final creditLimit = (seller?.creditLimit != null && seller!.creditLimit > 0)
         ? seller.creditLimit
-        : 5000000.0;
+        : 500000.0;
     final activeExposure = invoices
         .where((i) => i.status != 'SETTLED' && i.status != 'REJECTED' && i.status != 'DISPUTED')
         .fold(0.0, (s, i) => s + i.totalAmount);
@@ -406,7 +406,7 @@ class SellerDashboard extends StatelessWidget {
                         _infoRow('GSTIN (NIC Verified)', seller?.gstin ?? 'Verified on GST Portal'),
                         _infoRow('PAN (NSDL Match)', seller?.pan ?? (seller != null && seller.gstin.length >= 12 ? seller.gstin.substring(2, 12) : 'Verified')),
                         _infoRow('Settlement Bank A/C', seller != null && seller.bankAccountNo.isNotEmpty ? '${seller.bankAccountNo} (${seller.bankIfsc})' : 'Verified Current Account'),
-                        _infoRow('Sanctioned Credit Limit', '₹50,00,000 (Revolving)', isHighlight: true),
+                        _infoRow('Sanctioned Credit Limit', '₹5,00,000 (Revolving)', isHighlight: true),
                         _infoRow('NPCI e-NACH Mandate', '${seller?.enachMandateId ?? "MND-NPCI-882910"} [${seller?.enachMandateStatus ?? "ACTIVE"}]', isHighlight: true),
                       ],
                     ),

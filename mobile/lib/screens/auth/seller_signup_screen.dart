@@ -43,7 +43,7 @@ class _SellerSignupScreenState extends State<SellerSignupScreen> {
 
   // Step 5 & 6: Dynamic Scoring & Limits from backend
   int _aaScore = 780;
-  String _sanctionLimitFormatted = '₹50,00,000';
+  String _sanctionLimitFormatted = '₹5,00,000';
   String _annualSalesFormatted = 'Audited via GST';
   String _monthlyCashflowFormatted = 'Audited via AA';
   String _ratingTier = 'Prime Low Risk';
@@ -224,7 +224,7 @@ class _SellerSignupScreenState extends State<SellerSignupScreen> {
       _isLoading = false;
       if (res['success'] == true) {
         _aaScore = res['creditScore'] ?? 780;
-        _sanctionLimitFormatted = res['sanctionedLimitFormatted'] ?? '₹50,00,000';
+        _sanctionLimitFormatted = res['sanctionedLimitFormatted'] ?? '₹5,00,000';
         _annualSalesFormatted = res['annualVerifiedSalesFormatted'] ?? 'Audited via GST';
         _monthlyCashflowFormatted = res['monthlyOperatingCashflowFormatted'] ?? 'Audited via AA';
         _ratingTier = res['ratingTier'] ?? 'Prime Low Risk';
@@ -621,7 +621,7 @@ class _SellerSignupScreenState extends State<SellerSignupScreen> {
                     children: [
                       Icon(Icons.bolt_rounded, size: 14, color: AppTheme.indigo),
                       SizedBox(width: 3),
-                      Text('Up to ₹50L', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppTheme.midnightNavy)),
+                      Text('Up to ₹5L', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: AppTheme.midnightNavy)),
                     ],
                   ),
                   Row(
@@ -935,7 +935,7 @@ class _SellerSignupScreenState extends State<SellerSignupScreen> {
                 const SizedBox(height: 10),
                 _buildDetailRow('Bank A/C', _bankAccountController.text),
                 _buildDetailRow('IFSC', _bankIfscController.text.toUpperCase()),
-                _buildDetailRow('Maximum Ceiling', '₹50,00,000'),
+                _buildDetailRow('Maximum Ceiling', '₹5,00,000'),
                 _buildDetailRow('Frequency', 'As & when presented'),
                 _buildDetailRow('Purpose', 'Factoring Recourse Settlement'),
               ],

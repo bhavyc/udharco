@@ -210,8 +210,8 @@ class InvoiceCard extends StatelessWidget {
                         icon: Icons.account_balance_rounded,
                         color: AppTheme.champagneGold,
                       ),
-                    FintechChip(
-                      label: invoice.pricingModel == 'NET_DISBURSED' ? 'Net Disbursed' : 'Gross Advance',
+                    const FintechChip(
+                      label: 'Net Disbursed',
                       icon: Icons.tune_rounded,
                       color: AppTheme.accentBlue,
                     ),
@@ -240,7 +240,7 @@ class InvoiceCard extends StatelessWidget {
                     child: ElevatedButton.icon(
                       onPressed: () => _showInvestorFundModal(context, invoice),
                       icon: const Icon(Icons.bolt_rounded, size: 16),
-                      label: Text('Commit Per-Invoice (${_formatCurrency(invoice.pricingModel == "NET_DISBURSED" ? invoice.upfrontDisbursedAmount : (invoice.totalAmount * 0.85))})'),
+                      label: Text('Commit Per-Invoice (${_formatCurrency(invoice.upfrontDisbursedAmount)})'),
                     ),
                   ),
                 ] else if (role == UserRole.seller && invoice.status == 'LISTED') ...[
@@ -558,8 +558,7 @@ class InvoiceCard extends StatelessWidget {
     showDialog(
       context: context,
       builder: (ctx) {
-        final isNetDisbursed = inv.pricingModel != 'GROSS_ADVANCE';
-        final deployAmount = isNetDisbursed ? inv.upfrontDisbursedAmount : (inv.totalAmount * 0.85);
+        final deployAmount = inv.upfrontDisbursedAmount;
 
         return AlertDialog(
           backgroundColor: AppTheme.surfaceDark,
@@ -697,9 +696,7 @@ class InvoiceCard extends StatelessWidget {
           ),
           child: StatefulBuilder(
             builder: (context, setModalState) {
-              final advanceAmount = inv.pricingModel == 'NET_DISBURSED'
-                  ? inv.upfrontDisbursedAmount
-                  : (inv.totalAmount * 0.85);
+              final advanceAmount = inv.upfrontDisbursedAmount;
 
               return Padding(
                 padding: EdgeInsets.only(

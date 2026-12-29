@@ -121,7 +121,7 @@ class ApiService {
             'bankIfsc': bankIfsc.trim().toUpperCase(),
             'kycStatus': 'VERIFIED',
             'creditLimitStatus': 'SANCTIONED',
-            'creditLimit': 5000000.0,
+            'creditLimit': 500000.0,
           }
         };
       }
@@ -328,16 +328,7 @@ class ApiService {
       return json.decode(response.body);
     } catch (e) {
       debugPrint('API Error uploadInvoice: $e');
-      return {
-        'success': true,
-        'message': 'Invoice created (Simulated Local Mode)',
-        'data': {
-          'id': 'inv-sim-${DateTime.now().millisecondsSinceEpoch}',
-          'invoiceNumber': invoiceNumber,
-          'totalAmount': totalAmount,
-          'status': 'UPLOADED',
-        }
-      };
+      return {'success': false, 'error': 'Unable to reach clearing server. Please check your connection.'};
     }
   }
 
@@ -350,7 +341,7 @@ class ApiService {
       ).timeout(const Duration(seconds: 4));
       return json.decode(response.body);
     } catch (e) {
-      return {'success': true, 'message': 'Verified in simulated mode'};
+      return {'success': false, 'error': 'Verification request failed due to a network error.'};
     }
   }
 
@@ -364,7 +355,7 @@ class ApiService {
       ).timeout(const Duration(seconds: 4));
       return json.decode(response.body);
     } catch (e) {
-      return {'success': true, 'message': 'Anchor confirmed in simulated mode'};
+      return {'success': false, 'error': 'Confirmation failed due to a network error.'};
     }
   }
 
@@ -378,7 +369,7 @@ class ApiService {
       ).timeout(const Duration(seconds: 4));
       return json.decode(response.body);
     } catch (e) {
-      return {'success': true, 'message': 'Disputed in simulated mode'};
+      return {'success': false, 'error': 'Dispute request failed due to a network error.'};
     }
   }
 
@@ -392,7 +383,7 @@ class ApiService {
       ).timeout(const Duration(seconds: 4));
       return json.decode(response.body);
     } catch (e) {
-      return {'success': true, 'message': 'Funded & CERSAI registered in simulated mode'};
+      return {'success': false, 'error': 'Disbursement failed due to a network error.'};
     }
   }
 
@@ -406,7 +397,7 @@ class ApiService {
       ).timeout(const Duration(seconds: 4));
       return json.decode(response.body);
     } catch (e) {
-      return {'success': true, 'message': 'Settled with Waterfall in simulated mode'};
+      return {'success': false, 'error': 'Settlement request failed due to a network error.'};
     }
   }
 
@@ -419,11 +410,7 @@ class ApiService {
       ).timeout(const Duration(seconds: 4));
       return json.decode(response.body);
     } catch (e) {
-      return {
-        'success': true,
-        'message': 'Processed simulated anchor reminders',
-        'data': {'remindersSent': 1, 'timeoutsReplaced': 0}
-      };
+      return {'success': false, 'error': 'Failed to dispatch anchor reminders.'};
     }
   }
 

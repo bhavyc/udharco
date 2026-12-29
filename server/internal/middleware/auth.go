@@ -214,6 +214,40 @@ func RequireAuth(cfg *config.Config, allowedRoles ...string) gin.HandlerFunc {
 	}
 }
 
+// OptionalAuth extracts authenticated user context (Bearer token, admin cookie, or user cookie)
+// without aborting anonymous requests (used by Notice of Assignment endpoints that also accept NoticeToken).
+func OptionalAuth(cfg *config.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var user *AuthUser
+		authHeader := c.GetHeader("Authorization")
+		if strings.HasPrefix(authHeader, "Bearer ") {
+			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
+			if u, err := ParseToken(cfg, tokenStr, false); err == nil {
+				user = u
+			} else if u, err := ParseToken(cfg, tokenStr, true); err == nil {
+				user = u
+			}
+		} else {
+			if adminCookie, err := c.Cookie("udharco_admin_session"); err == nil && adminCookie != "" {
+				if u, err := ParseToken(cfg, adminCookie, true); err == nil {
+					user = u
+				}
+			}
+			if user == nil {
+				if userCookie, err := c.Cookie("udharco_session"); err == nil && userCookie != "" {
+					if u, err := ParseToken(cfg, userCookie, false); err == nil {
+						user = u
+					}
+				}
+			}
+		}
+		if user != nil {
+			c.Set("user", user)
+		}
+		c.Next()
+	}
+}
+
 // GetAuthUser retrieves authenticated user from gin context
 func GetAuthUser(c *gin.Context) *AuthUser {
 	val, exists := c.Get("user")

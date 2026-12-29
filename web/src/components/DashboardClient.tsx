@@ -632,7 +632,7 @@ export default function DashboardClient({
 
   const sellerLimit = selectedUploadSeller?.creditLimit && selectedUploadSeller.creditLimit > 0
     ? selectedUploadSeller.creditLimit
-    : 5000000;
+    : 500000;
 
   const sellerActiveExposure = sellerInvoices
     .filter((i) => i.status !== "SETTLED" && i.status !== "REJECTED" && i.status !== "DISPUTED")

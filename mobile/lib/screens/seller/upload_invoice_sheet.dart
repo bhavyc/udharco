@@ -24,7 +24,7 @@ class _UploadInvoiceSheetState extends State<UploadInvoiceSheet> {
   final _poCtrl = TextEditingController(text: 'PO-TM-2026-8812');
 
   DateTime _dueDate = DateTime.now().add(const Duration(days: 90));
-  String _pricingModel = 'NET_DISBURSED';
+  static const String _pricingModel = 'NET_DISBURSED';
   String _recourseType = 'RECOURSE';
 
   double get _amount => double.tryParse(_amountCtrl.text.replaceAll(',', '')) ?? 0.0;
@@ -215,15 +215,19 @@ class _UploadInvoiceSheetState extends State<UploadInvoiceSheet> {
                       children: [
                         const Text('PRICING MODEL', style: _labelStyle),
                         const SizedBox(height: 6),
-                        DropdownButtonFormField<String>(
-                          value: _pricingModel,
-                          isExpanded: true,
-                          dropdownColor: AppTheme.surfaceCard,
-                          items: const [
-                            DropdownMenuItem(value: 'NET_DISBURSED', child: Text('Net Disbursed (A)', overflow: TextOverflow.ellipsis)),
-                            DropdownMenuItem(value: 'GROSS_ADVANCE', child: Text('Gross Advance (B)', overflow: TextOverflow.ellipsis)),
-                          ],
-                          onChanged: (val) => setState(() => _pricingModel = val ?? 'NET_DISBURSED'),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                          decoration: BoxDecoration(
+                            color: AppTheme.surfaceCard,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppTheme.borderDark),
+                          ),
+                          child: const Text(
+                            'Net Disbursed (84/15/1)',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                          ),
                         ),
                       ],
                     ),

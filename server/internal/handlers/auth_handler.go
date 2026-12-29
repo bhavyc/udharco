@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type AuthHandler struct {
@@ -329,36 +330,124 @@ func (h *AuthHandler) CompleteSellerSignup(c *gin.Context) {
 // Login handles Email + Password authentication for Corporate Anchors and Investors
 func (h *AuthHandler) Login(c *gin.Context) {
 	var body struct {
-		Email    string `json:"email" binding:"required"`
-		Password string `json:"password" binding:"required"`
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		InviteToken string `json:"inviteToken"`
+		NewPassword string `json:"newPassword"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Email and password are required."})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid login request payload."})
 		return
 	}
-
-	cleanEmail := strings.ToLower(strings.TrimSpace(body.Email))
 
 	var user models.User
-	err := h.DB.Preload("Anchor").Preload("Investor").Preload("Seller").
-		Where("email = ?", cleanEmail).First(&user).Error
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"success": false,
-			"error":   "INVALID_CREDENTIALS",
-			"message": "Invalid email or password.",
-		})
-		return
+	cleanInvite := strings.TrimSpace(body.InviteToken)
+
+	if cleanInvite != "" {
+		// Flow A: Invite Token Activation (Anchor / Investor first-time password setup)
+		if len(body.NewPassword) < 8 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Treasury password must be at least 8 characters."})
+			return
+		}
+
+		tx := h.DB.Begin()
+		if tx.Error != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to start activation transaction."})
+			return
+		}
+
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Preload("Anchor").Preload("Investor").Preload("Seller").
+			Where("invite_token = ?", cleanInvite).First(&user).Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"success": false,
+				"error":   "INVALID_INVITE_TOKEN",
+				"message": "Invalid or already used invitation link.",
+			})
+			return
+		}
+
+		if user.InviteExpiry != nil && user.InviteExpiry.Before(time.Now()) {
+			tx.Rollback()
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"error":   "INVITE_EXPIRED",
+				"message": "Invitation token has expired. Contact Platform Admin for a new invite.",
+			})
+			return
+		}
+
+		hashed, err := bcrypt.GenerateFromPassword([]byte(body.NewPassword), bcrypt.DefaultCost)
+		if err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to secure password."})
+			return
+		}
+		hashStr := string(hashed)
+
+		if err := tx.Model(&user).Updates(map[string]interface{}{
+			"password_hash": hashStr,
+			"invite_token":  nil,
+			"invite_expiry": nil,
+			"is_active":     true,
+		}).Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to activate account."})
+			return
+		}
+
+		if err := tx.Commit().Error; err != nil {
+			tx.Rollback()
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to commit account activation."})
+			return
+		}
+
+		user.InviteToken = nil
+		user.InviteExpiry = nil
+		user.IsActive = true
+	} else {
+		// Flow B: Standard Email + Password Authentication
+		cleanEmail := strings.ToLower(strings.TrimSpace(body.Email))
+		if cleanEmail == "" || body.Password == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Email and password are required."})
+			return
+		}
+
+		err := h.DB.Preload("Anchor").Preload("Investor").Preload("Seller").
+			Where("email = ?", cleanEmail).First(&user).Error
+		if err != nil {
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"success": false,
+				"error":   "INVALID_CREDENTIALS",
+				"message": "Invalid email or password.",
+			})
+			return
+		}
+
+		if !user.IsActive {
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"error":   "ACCOUNT_INACTIVE",
+				"message": "Your account is pending activation or deactivated. Please use your invite link first.",
+			})
+			return
+		}
+
+		// Verify password
+		if user.PasswordHash == nil || bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(body.Password)) != nil {
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"success": false,
+				"error":   "INVALID_CREDENTIALS",
+				"message": "Invalid email or password.",
+			})
+			return
+		}
 	}
 
-	// Verify password
-	if user.PasswordHash == nil || bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(body.Password)) != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{
-			"success": false,
-			"error":   "INVALID_CREDENTIALS",
-			"message": "Invalid email or password.",
-		})
-		return
+	userEmail := ""
+	if user.Email != nil {
+		userEmail = *user.Email
 	}
 
 	entityID := ""
@@ -374,7 +463,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		UserID:   user.ID,
 		Role:     user.Role,
 		EntityID: entityID,
-		Email:    cleanEmail,
+		Email:    userEmail,
 	}, 7*24*time.Hour)
 
 	c.SetSameSite(http.SameSiteLaxMode)

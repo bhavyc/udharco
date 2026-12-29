@@ -109,7 +109,7 @@ class Invoice {
   final double upfrontDisbursedAmount;
   final double discountRatePa;
   final double platformFeePct;
-  final String pricingModel; // NET_DISBURSED vs GROSS_ADVANCE
+  final String pricingModel; // NET_DISBURSED (Locked 84% / 15% / 1% waterfall)
   final String recourseType; // RECOURSE vs NON_RECOURSE
   final String status;
   final String? irn;

@@ -285,15 +285,44 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 		return
 	}
 
-	// Fetch Seller
+	// Validate InvoiceDocumentURL scheme/MIME before opening a DB transaction
+	docURL := strings.TrimSpace(body.InvoiceDocumentURL)
+	if docURL != "" {
+		if len(docURL) > 6*1024*1024 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invoice document payload exceeds 6MB limit."})
+			return
+		}
+		allowedPrefix := strings.HasPrefix(docURL, "https://") ||
+			strings.HasPrefix(docURL, "http://") ||
+			strings.HasPrefix(docURL, "local-upload://") ||
+			strings.HasPrefix(docURL, "data:application/pdf;base64,") ||
+			strings.HasPrefix(docURL, "data:image/png;base64,") ||
+			strings.HasPrefix(docURL, "data:image/jpeg;base64,") ||
+			strings.HasPrefix(docURL, "data:image/jpg;base64,") ||
+			strings.HasPrefix(docURL, "data:image/webp;base64,")
+		if !allowedPrefix {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "INVALID_DOCUMENT_URL", "message": "Only PDF, PNG, JPEG, WEBP, or HTTP(S) document references are allowed."})
+			return
+		}
+	}
+
+	tx := h.DB.Begin()
+	if tx.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to initialize invoice registration transaction."})
+		return
+	}
+
+	// Lock Seller row inside transaction to serialize cumulative limit checks against concurrent uploads
 	var seller models.Seller
-	if err := h.DB.Where("id = ?", authUser.EntityID).First(&seller).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", authUser.EntityID).First(&seller).Error; err != nil {
+		tx.Rollback()
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Seller entity not found."})
 		return
 	}
 
 	// KYC Gate
 	if seller.KYCStatus != "VERIFIED" {
+		tx.Rollback()
 		c.JSON(http.StatusForbidden, gin.H{
 			"success": false,
 			"error":   "SELLER_KYC_PENDING",
@@ -302,30 +331,61 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 		return
 	}
 
-	// Seller limit check
-	if seller.CreditLimit > 0 && body.TotalAmount > seller.CreditLimit {
-		c.JSON(http.StatusBadRequest, gin.H{
+	// Fail-Closed Seller Sanction Gate: ₹0 or unsanctioned sellers can NEVER upload invoices
+	if seller.CreditLimit <= 0 || seller.CreditLimitStatus != "SANCTIONED" {
+		tx.Rollback()
+		c.JSON(http.StatusForbidden, gin.H{
 			"success": false,
-			"error":   "SELLER_CREDIT_LIMIT_EXCEEDED",
-			"message": fmt.Sprintf("Invoice amount ₹%.2f exceeds your sanctioned line of ₹%.2f.", body.TotalAmount, seller.CreditLimit),
+			"error":   "SELLER_CREDIT_LIMIT_NOT_SANCTIONED",
+			"message": "Your MSME credit limit is not sanctioned (Limit: ₹0.00). Please complete underwriting before uploading invoices.",
 		})
 		return
 	}
 
-	// Resolve or Create Corporate Anchor
+	// Cumulative Seller Exposure Check (sum of open/unsettled invoices + new invoice <= CreditLimit)
+	var activeExposure float64
+	if err := tx.Model(&models.Invoice{}).
+		Where("seller_id = ? AND status NOT IN ?", seller.ID, []string{"SETTLED", "REJECTED", "DISPUTED"}).
+		Select("COALESCE(SUM(total_amount), 0)").
+		Scan(&activeExposure).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to verify active seller exposure."})
+		return
+	}
+	if activeExposure+body.TotalAmount > seller.CreditLimit {
+		tx.Rollback()
+		available := math.Max(0, seller.CreditLimit-activeExposure)
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "SELLER_CREDIT_LIMIT_EXCEEDED",
+			"message": fmt.Sprintf("Invoice amount ₹%.2f plus active exposure ₹%.2f exceeds your sanctioned line of ₹%.2f (available: ₹%.2f).", body.TotalAmount, activeExposure, seller.CreditLimit, available),
+		})
+		return
+	}
+
+	// Resolve or Create Corporate Anchor inside the same transaction
 	effectiveAnchorID := body.AnchorID
 	isNewVendorPushAnchor := false
 
-	if body.NewBuyer != nil && body.NewBuyer.GSTIN != "" {
+	if body.NewBuyer != nil && strings.TrimSpace(body.NewBuyer.GSTIN) != "" {
 		cleanBuyerGST := strings.ToUpper(strings.TrimSpace(body.NewBuyer.GSTIN))
 		var existing models.Anchor
-		if err := h.DB.Where("gstin = ?", cleanBuyerGST).First(&existing).Error; err != nil {
+		if err := tx.Where("gstin = ?", cleanBuyerGST).First(&existing).Error; err != nil {
 			// Create New Buyer with STRICT FAIL-CLOSED DEFAULTS:
 			// status: PENDING, maxExposureLimit: 0, sourceChannel: VENDOR_PUSH, creditRating: UNRATED
+			cleanCorpName := strings.TrimSpace(body.NewBuyer.CorporateName)
 			cleanEmail := strings.ToLower(strings.TrimSpace(body.NewBuyer.ContactEmail))
+			if cleanCorpName == "" || cleanEmail == "" {
+				tx.Rollback()
+				c.JSON(http.StatusBadRequest, gin.H{
+					"success": false,
+					"error":   "Corporate name and contact email are required when adding a new corporate buyer.",
+				})
+				return
+			}
 
 			existing = models.Anchor{
-				CorporateName:    strings.TrimSpace(body.NewBuyer.CorporateName),
+				CorporateName:    cleanCorpName,
 				GSTIN:            cleanBuyerGST,
 				CreditRating:     "UNRATED",
 				MaxExposureLimit: 0, // Fail-Closed: ₹0 until Admin Sanction
@@ -336,7 +396,14 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 				ContactPerson:    &body.NewBuyer.ContactPerson,
 				ContactPhone:     &body.NewBuyer.ContactPhone,
 			}
-			h.DB.Create(&existing)
+			if err := tx.Create(&existing).Error; err != nil {
+				tx.Rollback()
+				c.JSON(http.StatusConflict, gin.H{
+					"success": false,
+					"error":   "Failed to register new corporate buyer (duplicate GSTIN or invalid fields).",
+				})
+				return
+			}
 
 			// Inactive user WITHOUT InviteToken; token is only issued after Admin Sanction & Approval
 			user := models.User{
@@ -345,20 +412,29 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 				AnchorID: &existing.ID,
 				IsActive: false,
 			}
-			h.DB.Create(&user)
+			if err := tx.Create(&user).Error; err != nil {
+				tx.Rollback()
+				c.JSON(http.StatusConflict, gin.H{
+					"success": false,
+					"error":   "A corporate user account with this contact email already exists.",
+				})
+				return
+			}
 		}
 		effectiveAnchorID = existing.ID
 		isNewVendorPushAnchor = existing.Status == "PENDING" || existing.MaxExposureLimit <= 0
 	}
 
 	var anchor models.Anchor
-	if err := h.DB.Where("id = ?", effectiveAnchorID).First(&anchor).Error; err != nil {
+	if err := tx.Where("id = ?", effectiveAnchorID).First(&anchor).Error; err != nil {
+		tx.Rollback()
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Corporate Buyer not found."})
 		return
 	}
 
 	// Block un-underwritten anchors for existing pre-approved track
 	if !isNewVendorPushAnchor && (anchor.CreditRating == "UNRATED" || anchor.MaxExposureLimit <= 0) {
+		tx.Rollback()
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
 			"error":   "ANCHOR_UNDERWRITING_PENDING",
@@ -373,8 +449,9 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 		fy = h.RiskService.GetCurrentFinancialYear()
 	}
 	invoiceHash := h.FraudService.GenerateInvoiceHash(seller.GSTIN, body.InvoiceNumber, fy)
-	fraudCheck := h.FraudService.CheckDuplicateFinancing(h.DB, invoiceHash)
+	fraudCheck := h.FraudService.CheckDuplicateFinancing(tx, invoiceHash)
 	if fraudCheck.IsDuplicate {
+		tx.Rollback()
 		c.JSON(http.StatusConflict, gin.H{
 			"success": false,
 			"error":   "DOUBLE_FINANCING_FRAUD_DETECTED",
@@ -385,8 +462,9 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 
 	// 2. Anchor Concentration Risk Check
 	if !isNewVendorPushAnchor {
-		concentration, err := h.RiskService.CheckAnchorExposureLimit(h.DB, anchor.ID, body.TotalAmount)
+		concentration, err := h.RiskService.CheckAnchorExposureLimit(tx, anchor.ID, body.TotalAmount)
 		if err == nil && concentration.IsExceeded {
+			tx.Rollback()
 			c.JSON(http.StatusBadRequest, gin.H{
 				"success": false,
 				"error":   "ANCHOR_EXPOSURE_LIMIT_EXCEEDED",
@@ -397,8 +475,9 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 	}
 
 	// 3. Collusion Risk Check
-	collusion := h.FraudService.EvaluateCollusionRisk(h.DB, seller.ID, anchor.ID, body.TotalAmount)
+	collusion := h.FraudService.EvaluateCollusionRisk(tx, seller.ID, anchor.ID, body.TotalAmount)
 	if collusion.IsSuspicious {
+		tx.Rollback()
 		c.JSON(http.StatusForbidden, gin.H{
 			"success": false,
 			"error":   "FRAUD_RISK_COLLUSION_FLAGGED",
@@ -423,29 +502,9 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 	// IRN verification
 	irnResult := h.FraudService.VerifyIRN(body.IRN, seller.GSTIN, body.InvoiceNumber, fy, body.TotalAmount, anchor.GSTIN)
 	if !irnResult.IsValid {
+		tx.Rollback()
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "INVALID_IRN", "message": irnResult.Error})
 		return
-	}
-
-	// Validate InvoiceDocumentURL scheme/MIME to prevent XSS (javascript: / arbitrary data URIs) or oversized payloads
-	docURL := strings.TrimSpace(body.InvoiceDocumentURL)
-	if docURL != "" {
-		if len(docURL) > 6*1024*1024 {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invoice document payload exceeds 6MB limit."})
-			return
-		}
-		allowedPrefix := strings.HasPrefix(docURL, "https://") ||
-			strings.HasPrefix(docURL, "http://") ||
-			strings.HasPrefix(docURL, "local-upload://") ||
-			strings.HasPrefix(docURL, "data:application/pdf;base64,") ||
-			strings.HasPrefix(docURL, "data:image/png;base64,") ||
-			strings.HasPrefix(docURL, "data:image/jpeg;base64,") ||
-			strings.HasPrefix(docURL, "data:image/jpg;base64,") ||
-			strings.HasPrefix(docURL, "data:image/webp;base64,")
-		if !allowedPrefix {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "INVALID_DOCUMENT_URL", "message": "Only PDF, PNG, JPEG, WEBP, or HTTP(S) document references are allowed."})
-			return
-		}
 	}
 
 	noticeTokBytes := make([]byte, 32)
@@ -483,7 +542,8 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 		NoaSentAt:              &now,
 	}
 
-	if err := h.DB.Create(&invoice).Error; err != nil {
+	if err := tx.Create(&invoice).Error; err != nil {
+		tx.Rollback()
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
 		return
 	}
@@ -499,14 +559,24 @@ func (h *InvoiceHandler) UploadInvoice(c *gin.Context) {
 		"cersaiStatus":  "PENDING",
 	})
 	metaStr := string(meta)
-	h.DB.Create(&models.AuditLog{
+	if err := tx.Create(&models.AuditLog{
 		EntityType: "INVOICE",
 		EntityID:   invoice.ID,
 		Action:     "INVOICE_UPLOAD_AND_NOA_DISPATCH",
 		ActorRole:  "SELLER",
 		ActorID:    &seller.ID,
 		Metadata:   &metaStr,
-	})
+	}).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to write audit log."})
+		return
+	}
+
+	if err := tx.Commit().Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to commit invoice registration."})
+		return
+	}
 
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
@@ -532,6 +602,20 @@ func (h *InvoiceHandler) GetInvoiceNOA(c *gin.Context) {
 		(authUser.Role == "SELLER" && authUser.EntityID == invoice.SellerID))
 	isNoticeTokenValid := invoice.NoticeToken != "" && reqToken == invoice.NoticeToken
 
+	// Fail-Closed Authorization Gate: Never expose Seller/Anchor/Bank/Document PII without valid token or authorized party session
+	if !isNoticeTokenValid && !isAuthorizedUser {
+		statusCode := http.StatusUnauthorized
+		if authUser != nil {
+			statusCode = http.StatusForbidden
+		}
+		c.JSON(statusCode, gin.H{
+			"success": false,
+			"error":   "UNAUTHORIZED",
+			"message": "Valid Notice of Assignment verification token or authorized session is required.",
+		})
+		return
+	}
+
 	// PII Defense: Always mask seller bank account & PAN directly at API boundary
 	acc := invoice.Seller.BankAccountNo
 	if len(acc) > 4 {
@@ -542,16 +626,11 @@ func (h *InvoiceHandler) GetInvoiceNOA(c *gin.Context) {
 	invoice.Seller.PAN = "••••••••••"
 	invoice.InvoiceHash = ""
 
-	respData := gin.H{
-		"success": true,
-		"data":    invoice,
-	}
-	// Provide scoped confirmation capability token only when caller is authorized via URL token or session
-	if isNoticeTokenValid || isAuthorizedUser {
-		respData["verificationToken"] = invoice.NoticeToken
-	} 
-	
-	c.JSON(http.StatusOK, respData)
+	c.JSON(http.StatusOK, gin.H{
+		"success":           true,
+		"data":              invoice,
+		"verificationToken": invoice.NoticeToken,
+	})
 }
 
 // AnchorConfirmInvoice confirms invoice and lists it for funding
@@ -794,29 +873,34 @@ func (h *InvoiceHandler) AnchorRejectInvoice(c *gin.Context) {
 	authUser := middleware.GetAuthUser(c)
 
 	var body struct {
-		Reason string `json:"reason" binding:"required"`
+		Reason string `json:"reason"`
 		Notes  string `json:"notes"`
 		Token  string `json:"token"`
 	}
-	_ = c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid JSON payload."})
+		return
+	}
+
+	tx := h.DB.Begin()
+	if tx.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to start dispute transaction."})
+		return
+	}
 
 	var invoice models.Invoice
-	if err := h.DB.Where("id = ?", id).First(&invoice).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&invoice).Error; err != nil {
+		tx.Rollback()
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Invoice not found."})
 		return
 	}
 
 	isLoggedAsAnchor := authUser != nil && authUser.Role == "ANCHOR" && authUser.EntityID == invoice.AnchorID
 	isAdmin := authUser != nil && authUser.Role == "ADMIN"
-	isTokenValid := false
-	if body.Token != "" {
-		var anchorUser models.User
-		if err := h.DB.Where("anchor_id = ? AND invite_token = ?", invoice.AnchorID, body.Token).First(&anchorUser).Error; err == nil {
-			isTokenValid = true
-		}
-	}
+	isTokenValid := body.Token != "" && invoice.NoticeToken != "" && body.Token == invoice.NoticeToken
 
 	if !isLoggedAsAnchor && !isAdmin && !isTokenValid {
+		tx.Rollback()
 		c.JSON(http.StatusUnauthorized, gin.H{
 			"success": false,
 			"error":   "UNAUTHORIZED: Only the designated Corporate Buyer or platform Admin can dispute or reject this invoice.",
@@ -824,15 +908,28 @@ func (h *InvoiceHandler) AnchorRejectInvoice(c *gin.Context) {
 		return
 	}
 
-	reason := body.Reason
+	if invoice.Status != "UPLOADED" && invoice.Status != "VERIFIED" {
+		tx.Rollback()
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   fmt.Sprintf("Invoice in status '%s' cannot be rejected via notice; use recourse or settlement workflows.", invoice.Status),
+		})
+		return
+	}
+
+	reason := strings.TrimSpace(body.Reason)
 	if reason == "" {
 		reason = "COMMERCIAL_DISPUTE"
 	}
 
-	h.DB.Model(&invoice).Updates(map[string]interface{}{
+	if err := tx.Model(&invoice).Updates(map[string]interface{}{
 		"status":         "DISPUTED",
 		"dispute_reason": reason,
-	})
+	}).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to mark invoice as DISPUTED."})
+		return
+	}
 
 	meta, _ := json.Marshal(map[string]string{
 		"invoiceNumber": invoice.InvoiceNumber,
@@ -840,13 +937,23 @@ func (h *InvoiceHandler) AnchorRejectInvoice(c *gin.Context) {
 		"notes":         body.Notes,
 	})
 	metaStr := string(meta)
-	h.DB.Create(&models.AuditLog{
+	if err := tx.Create(&models.AuditLog{
 		EntityType: "INVOICE",
 		EntityID:   invoice.ID,
 		Action:     "ANCHOR_INVOICE_DISPUTED_OR_REJECTED",
 		ActorRole:  "ANCHOR",
 		Metadata:   &metaStr,
-	})
+	}).Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to write audit log."})
+		return
+	}
+
+	if err := tx.Commit().Error; err != nil {
+		tx.Rollback()
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to commit dispute."})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -927,17 +1034,22 @@ func (h *InvoiceHandler) EstimateInvoice(c *gin.Context) {
 	discountRatePa := h.RiskService.GetDiscountRateByRating(rating)
 	upfrontCash := math.Round(body.TotalAmount * 0.84)
 	marginHeld := math.Round(body.TotalAmount * 0.15)
-	platformFee := math.Round(body.TotalAmount * 0.01)
+	flatPlatformFee := math.Round((body.TotalAmount*0.01)*100) / 100
 
-	calcScenario := func(days int) (float64, float64) {
-		interest := math.Round(upfrontCash * (discountRatePa / 100.0) * (float64(days) / 365.0))
-		marginBack := math.Max(0, marginHeld-interest)
-		return interest, marginBack
+	// Matches executeSettlement + CalculateWaterfall exact waterfall formula (including 1% p.a. platformSpread)
+	calcScenario := func(days int) (float64, float64, float64, float64) {
+		expectedYield := upfrontCash * (discountRatePa / 100.0) * (float64(days) / 365.0)
+		investorTotalPayout := math.Round((upfrontCash+expectedYield)*100) / 100
+		interest := math.Round(expectedYield*100) / 100
+		platformSpread := math.Round(((upfrontCash*(1.0/100.0)*float64(days))/365.0)*100) / 100
+		totalPlatformFee := math.Round((flatPlatformFee+platformSpread)*100) / 100
+		marginBack := math.Max(0, math.Round((body.TotalAmount-investorTotalPayout-totalPlatformFee)*100)/100)
+		return interest, platformSpread, totalPlatformFee, marginBack
 	}
 
-	onTimeInt, onTimeMargin := calcScenario(tenureDays)
-	late15Int, late15Margin := calcScenario(tenureDays + 15)
-	late30Int, late30Margin := calcScenario(tenureDays + 30)
+	onTimeInt, onTimeSpread, onTimeTotalFee, onTimeMargin := calcScenario(tenureDays)
+	late15Int, late15Spread, late15TotalFee, late15Margin := calcScenario(tenureDays + 15)
+	late30Int, late30Spread, late30TotalFee, late30Margin := calcScenario(tenureDays + 30)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success":        true,
@@ -946,11 +1058,11 @@ func (h *InvoiceHandler) EstimateInvoice(c *gin.Context) {
 		"tenureDays":     tenureDays,
 		"upfrontCash":    upfrontCash,
 		"marginHeld":     marginHeld,
-		"platformFee":    platformFee,
+		"platformFee":    flatPlatformFee,
 		"scenarios": gin.H{
-			"onTime": gin.H{"days": tenureDays, "interest": onTimeInt, "marginBack": onTimeMargin, "diff": 0},
-			"late15": gin.H{"days": tenureDays + 15, "interest": late15Int, "marginBack": late15Margin, "diff": math.Max(0, onTimeMargin-late15Margin)},
-			"late30": gin.H{"days": tenureDays + 30, "interest": late30Int, "marginBack": late30Margin, "diff": math.Max(0, onTimeMargin-late30Margin)},
+			"onTime": gin.H{"days": tenureDays, "interest": onTimeInt, "platformSpread": onTimeSpread, "totalPlatformFee": onTimeTotalFee, "marginBack": onTimeMargin, "diff": 0},
+			"late15": gin.H{"days": tenureDays + 15, "interest": late15Int, "platformSpread": late15Spread, "totalPlatformFee": late15TotalFee, "marginBack": late15Margin, "diff": math.Round(math.Max(0, onTimeMargin-late15Margin)*100) / 100},
+			"late30": gin.H{"days": tenureDays + 30, "interest": late30Int, "platformSpread": late30Spread, "totalPlatformFee": late30TotalFee, "marginBack": late30Margin, "diff": math.Round(math.Max(0, onTimeMargin-late30Margin)*100) / 100},
 		},
 	})
 }
